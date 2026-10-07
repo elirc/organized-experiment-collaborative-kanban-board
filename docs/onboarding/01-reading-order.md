@@ -5,7 +5,7 @@ This reading order is staged to build confidence quickly and then deepen underst
 ## Stage 1 — Start with entry points
 
 - `src/app/board/[boardId]/page.tsx`
-  - Why first: it shows how server rendering gets board data and passes it into the main component.
+  - Why first: in 7 lines it shows the whole read path - `getSessionUser()`, `loadBoardSnapshot()`, and the snapshot handed to `BoardSurface` as `initialBoard`.
   - What to learn: server component data fetching, typed props, minimal orchestration.
 - `src/app/api/boards/[boardId]/route.ts`
   - Why second: it shows the simplest HTTP read endpoint and how the board service is reused by UI and API paths.
@@ -65,11 +65,17 @@ Checkpoint: After Stage 6, you should understand the support systems around the 
 ## Tracing exercises
 
 1. Trace a card move:
-   - UI drag end in `BoardSurface` → `useBoardSocket.emit("board:move-card")` → socket action handler → service `moveCard` → database update/version bump → board event broadcast → remote event application.
+   - UI drag end in `BoardSurface` (`BoardSurface.tsx:179-228`) → `useBoardSocket` `emit` (`useBoardSocket.ts:102-104`) → `board:move-card` handler (`actions.ts:118-170`) → `moveCard` (`board-service.ts:322-439`) → card UPDATE + `appendBoardEvent(tx)` → `board:event` to the room → `applyRemoteEvent` on other clients (`BoardSurface.tsx:66-78`).
 2. Trace permission-influenced read:
    - API/route or page load → `loadBoardSnapshot` → `getBoardRoleForUser` → membership lookup.
 3. Trace one stale-client recovery:
-   - Socket `board:join` with `boardVersion` → snapshot load → version delta query → event replay on `board:events-delta`.
+   - Socket `board:join` with `boardVersion` (`src/lib/socket/actions.ts:84-87`) → snapshot load → `listAuditLog` delta query → `board:events-delta` → `onDelta` in `src/hooks/useBoardSocket.ts:70-74` → `applyRemoteEvent`.
+   - What you should find: the replay changes nothing. The rows carry `type: "card_moved"` while `applyRemoteEvent` matches `"card:moved"` (`src/components/board/BoardSurface.tsx:68`). Write down why, and what the delta would have to contain for `applyRemoteEvent` to use it (the rows are also returned newest-first, `board-service.ts:255`).
 4. Trace webhook side effect:
-   - `appendBoardEvent` writes outbox item → timer in `server.ts` triggers dispatcher → webhook delivery attempt and retry state updates.
+   - `appendBoardEvent` writes outbox rows (`board-service.ts:108-130`) → interval in `server.ts:40-42` → `dispatchOutboxEvents` (`src/lib/outbox/dispatcher.ts:9-56`) → POST, then `deliveredAt` or a retry schedule.
+5. Trace authorization on join:
+   - `board:join` (`src/lib/socket/actions.ts:63-91`): list, in order, the lines that change server state (`socket.join` at 68, `touchPresence` at 70) and the line that checks membership (`loadBoardSnapshot` at 80).
+   - What you should find: a non-member is already in the room - and receives every later `board:event` for that board - when `loadBoardSnapshot` throws `"Board access denied"`. Nothing catches that throw (the handler has no `try`), so it surfaces as an unhandled promise rejection.
+6. Trace a version number:
+   - `appendBoardEvent` (`board-service.ts:79-133`): the read at 83-87 uses `db`, the write at 94 uses `tx`. Describe the interleaving of two concurrent `card:update` calls on different cards that gives both `board_events` rows the same `version`, and what `listAuditLog`'s `gt(version, afterVersion)` (line 252) then does for a client whose `afterVersion` equals that number.
 

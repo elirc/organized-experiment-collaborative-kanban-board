@@ -17,10 +17,10 @@ It is the single function that other paths rely on for actor identity, so it dir
 - If `x-user-id` exists, queries `users` and returns existing row if found.
 - If missing, falls back to creating/updating a user row using fallback email and ID values.
 - Uses `onConflictDoUpdate` on `users.id` to keep identity fields fresh.
-- Returns a deterministic fallback object when DB insertion fails unexpectedly.
+- Returns a header-built fallback object only if the upsert returns no rows (lines 66-71); a failed insert throws rather than falling back.
 
 ## How It Connects To Other Files
-- Imported by route handlers (`src/app/...`) and socket handlers (`src/lib/socket/actions.ts`).
+- `getSessionUser` (reads `next/headers` at line 14) is imported by the page, the route handlers and `src/lib/socket/actions.ts:53`. The socket call is the problem: a Socket.IO connection callback has no Next request context, so `headers()` is not expected to work there. There is no header-parameter variant in this copy (the later `elirc/d1` copy adds `getSessionUserFromHeaders` for this).
 - `board-service` depends on it indirectly because higher layers pass actor IDs into service methods.
 - Uses `src/lib/db/schema.ts` table `users`.
 
@@ -36,7 +36,7 @@ It is the single function that other paths rely on for actor identity, so it dir
 
 ## Code Review Lens
 - Security risk: verify source and validation of identity headers.
-- Error handling: fallback branch can hide DB write failures and still return object shape.
+- Identity collapse: with no `x-user-id`, every caller becomes the same all-zero UUID user (line 38), and the upsert overwrites that user's name/email on each request.
 - Edge cases: duplicate IDs or malicious header values.
 - Maintainability: identity contract is implicit; consumers should know required header names.
 

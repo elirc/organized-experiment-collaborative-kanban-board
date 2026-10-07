@@ -17,7 +17,8 @@ It defines how HTTP and realtime transport coexist in one process. Most architec
 - `createServer` wraps the Next request handler.
 - `new SocketIOServer(httpServer, { path: "/api/socket.io", transports: [...] , cors })` enables browser connections from the app.
 - If `REDIS_URL` exists, it creates pub/sub adapters so socket rooms can be shared across processes.
-- On each socket connection, `registerBoardSocket(socket)` installs all board event handlers.
+- On each socket connection (lines 34-36), calls `registerBoardSocket(socket)` and drops the returned promise: no `await`, no `.catch`. `registerBoardSocket` first resolves identity through `getSessionUser()`, which reads `next/headers` - not available in a socket callback - so a rejection here is expected and goes unhandled (see `02-review-checklists.md`, "Socket handlers"; not executed in this review).
+- Line 6 imports `roomName` and never uses it.
 - `startPresencePurgeLoop(io)` begins periodic presence inactivity sweeps.
 - `setInterval(..., OUTBOX_DISPATCH_INTERVAL_MS)` runs outbound webhook dispatch in the background.
 
@@ -38,7 +39,8 @@ It defines how HTTP and realtime transport coexist in one process. Most architec
 - Socket.IO `path` and `transports` are explicit, matching client connect options.
 
 ## Code Review Lens
-- Correctness risks: double-dispatch if server restarts quickly and duplicate sockets reconnect.
+- Correctness risks: the outbox interval (lines 40-42) is started in every process; with two instances (the Redis-adapter setup) both dispatch the same undelivered rows, because `dispatchOutboxEvents` selects without locking. The interval also does not wait for the previous run to finish.
+- Security: `cors: { origin: "*" }` (line 25) accepts socket connections from any origin, and identity is whatever `x-user-*` headers the client sends.
 - Edge cases: port environment collisions and missing env var defaults.
 - Maintainability: background job and socket setup in one file may get noisy as more jobs are added.
 - Error handling: bootstrap rejects stop app with non-zero exit; there is no internal restart logic.

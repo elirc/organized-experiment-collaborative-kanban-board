@@ -23,14 +23,14 @@ Most correctness and business semantics live here. If this file is wrong, the wh
 
 ## How It Works
 - All mutating operations check actor role via `getBoardRoleForUser` and dedicated assertions (`canEdit`, `canMove`).
-- Board operations use Drizzle transactions for multi-step writes.
+- `createBoard`, `createCard`, `moveCard` and `updateCardDetails` use `db.transaction`; `archiveCard`, `restoreCard`, `createTemplate`, `applyTemplate` and `updateRole` do not, and pass the shared `db` to `appendBoardEvent` (lines 524, 575, 618, 649, 681).
 - Mutations mostly:
   - verify membership/targets
   - compute ordering (`rankAfter`, `rankBetween`)
   - write entity row(s)
   - write event row and maybe outbox records via `appendBoardEvent`.
 - Concurrency handling is version-based:
-  - expected board version and expected card version can throw `DomainConflictError` when stale.
+  - expected card version can throw `DomainConflictError` when stale. The expected *board* version check (lines 347-361) compares the client's board version with `card.version`, a different counter - treat it as a known defect, not a working guard.
   - Move/update returns conflict errors instead of silent overwrite.
 - `loadBoardSnapshot` composes list queries and rehydrates columns + cards in memory.
 
@@ -48,8 +48,10 @@ Most correctness and business semantics live here. If this file is wrong, the wh
 - `rankAfter` and `rankBetween` allow stable ordering in drag/drop without full renumbering.
 
 ## Things A Junior Dev Should Notice
-- `appendBoardEvent` increments board version regardless of mutation outcome? It runs after the mutation and inside the same transaction, so version and history should stay in sync.
-- `moveCard` checks expected versions and still computes rank relative to current target column state.
+- `appendBoardEvent` (lines 79-133) is typed `tx: typeof db` but reads the current version with the module-level `db` (83-87), adds 1 in JavaScript (92) and writes the result through `tx` (94). Two concurrent mutations can therefore allocate the same version; `board_events` has no unique index on `(board_id, version)` to stop it. Version and history are in the same transaction only on the three transactional paths, and even there the read is outside it.
+- `moveCard` never checks that `targetColumnId` belongs to the board. Its neighbor lookup (374-396) is scoped to board and column, so an unknown `targetAfterCardId` - or a foreign column, which has no neighbors on this board - leaves `left`/`right` undefined and `rankBetween` returns the initial rank `"1"`. The UPDATE is guarded with `eq(cards.version, card.version)` (line 408).
+- `updateCardDetails` maps every patch field through `?? undefined` (475-478), so `null` never clears a field.
+- `restoreCard` accepts an `overrideColumnId` without checking it belongs to the board (lines 549-551), and neither archive nor restore bumps `cards.version`.
 - `restoreCard` defaults to first available column if original target is missing.
 - `toCardPayload` uses `unknown` to avoid forcing strict event payload typing.
 
